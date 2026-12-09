@@ -1,7 +1,7 @@
 (defsystem "http-backend-java"
   :version "0.1.1"
   :description "Java HttpClient + WebSocket backends for http-protocol / ws-protocol (ABCL)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ("http-protocol"
                "ws-protocol"
