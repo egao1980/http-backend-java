@@ -35,18 +35,26 @@
       out))
 
   (defun %headers-to-alist (jheaders)
-    "java.net.http.HttpHeaders → alist of (downcase-name . value-string)."
+    "java.net.http.HttpHeaders → alist of (downcase-name . value-string).
+The map, set, iterator and lists are called through their public
+interfaces: their classes are JDK-internal (ImmutableCollections$List12...),
+and JCALL on those fails on Java 17+ without --add-opens java.base/java.util."
     (let* ((map (%jcall "map" jheaders))
-           (keys (%jcall "keySet" map))
-           (iter (%jcall "iterator" keys))
+           (keys (java:jcall (java:jmethod "java.util.Map" "keySet") map))
+           (iter (java:jcall (java:jmethod "java.util.Set" "iterator") keys))
+           (has-next (java:jmethod "java.util.Iterator" "hasNext"))
+           (next (java:jmethod "java.util.Iterator" "next"))
+           (map-get (java:jmethod "java.util.Map" "get" "java.lang.Object"))
+           (size (java:jmethod "java.util.List" "size"))
+           (list-get (java:jmethod "java.util.List" "get" "int"))
            (out nil))
-      (loop while (%jcall "hasNext" iter)
-            do (let* ((name0 (%jcall "next" iter))
+      (loop while (java:jcall has-next iter)
+            do (let* ((name0 (java:jcall next iter))
                       (name (string-downcase (princ-to-string name0)))
-                      (vals (%jcall "get" map name0))
+                      (vals (java:jcall map-get map name0))
                       (joined (format nil "~{~A~^, ~}"
-                                      (loop for i below (%jcall "size" vals)
-                                            collect (%jcall "get" vals i)))))
+                                      (loop for i below (java:jcall size vals)
+                                            collect (java:jcall list-get vals i)))))
                  (push (cons name joined) out)))
       (nreverse out)))
 
