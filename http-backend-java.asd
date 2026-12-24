@@ -20,7 +20,7 @@
   (:cl-repo (:provides ("http-backend-java"))))
 
 (defsystem "http-backend-java/tests"
-  :depends-on ("http-backend-java" "rove")
+  :depends-on ("http-backend-java" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
