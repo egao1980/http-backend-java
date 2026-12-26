@@ -1,9 +1,9 @@
 (defsystem "http-backend-java"
-  :version "0.1.2"
+  :version "0.1.3"
   :description "Java HttpClient + WebSocket backends for http-protocol / ws-protocol (ABCL)"
   :author "Nikolai Matiushev"
   :license "MIT"
-  :depends-on ("http-protocol"
+  :depends-on ((:version "http-protocol" "0.14.0")
                "ws-protocol"
                "quri"
                "babel"
@@ -20,11 +20,12 @@
   (:cl-repo (:provides ("http-backend-java"))))
 
 (defsystem "http-backend-java/tests"
-  :depends-on ("http-backend-java" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
+  :depends-on ("http-backend-java" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2") "bordeaux-threads")
   :pathname "tests"
   :serial t
   :components ((:file "package")
-               (:file "backend-test"))
+               (:file "backend-test")
+               (:file "send-options-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

@@ -59,7 +59,8 @@
           (%header-alist request-headers)))
 
 #+abcl
-(defun %build-java-request (url method headers body)
+(defun %build-java-request (url method headers body seconds)
+  "SECONDS bounds the wait for the response (HttpRequest.Builder.timeout)."
   (let* ((uri (java:jnew "java.net.URI" url))
          (b (%jstatic "newBuilder" "java.net.http.HttpRequest" uri))
          (method* (string-upcase (string method)))
@@ -68,6 +69,10 @@
                                   (%octets-to-jbytes (coerce-to-octets body)))
                         (%jstatic "noBody" "java.net.http.HttpRequest$BodyPublishers"))))
     (setf b (%jcall "method" b method* publisher))
+    (when seconds
+      (setf b (%jcall "timeout" b
+                      (%jstatic "ofMillis" "java.time.Duration"
+                                (max 1 (ceiling (* 1000 seconds)))))))
     (dolist (pair headers)
       (let ((name (car pair)) (val (cdr pair)))
         ;; HttpClient forbids hop-by-hop headers; skip host/content-length if set by publisher.
@@ -117,47 +122,67 @@
                      :http-version version
                      :request request))))
 
-(defmethod send ((backend java-backend) client request &key)
-  #+abcl
+#+abcl
+(defun %java-failure (throwable)
+  "The HTTP-ERROR for a THROWABLE of HttpClient."
+  ;; sendAsync wraps the cause
+  (loop while (and (java:jinstance-of-p throwable
+                                        "java.util.concurrent.CompletionException")
+                   (%jcall "getCause" throwable))
+        do (setf throwable (%jcall "getCause" throwable)))
+  (make-condition (if (java:jinstance-of-p throwable
+                                           "java.net.http.HttpTimeoutException")
+                      'http-timeout-error
+                      'http-connection-error)
+                  :message (%jcall "toString" throwable)))
+
+#+abcl
+(defun %prepare-java-send (backend client request)
+  "→ the HttpClient, the HttpRequest, the body handler and the cookie jar."
   (let* ((url (http-request-url request))
-         (method (http-request-method request))
-         (headers (%merge-headers (http-client-headers client)
-                                  (http-request-headers request)))
-         (timeout (or (http-request-timeout request)
-                      (http-client-timeout client)))
-         (max-redirects (or (http-request-max-redirects request)
-                            (http-client-max-redirects client)))
-         (verify (http-client-verify client))
-         (cookie-jar (resolve-cookie-jar client request :url url))
-         (follow (not (eql max-redirects 0))))
-    (setf headers (inject-auth-range-headers
-                   headers
+         (timeout (effective-timeout request client))
+         (ae (accept-encoding-header-value (http-request-accept-encoding request)))
+         (headers (inject-auth-range-headers
+                   (%merge-headers (http-client-headers client)
+                                   (http-request-headers request))
                    :auth (effective-auth client request)
-                   :range (http-request-range request)))
-    (multiple-value-bind (content extra-headers content-length)
-        (prepare-request-body request)
-      (declare (ignore content-length))
-      (setf headers (append headers extra-headers))
+                   :range (http-request-range request))))
+    (when ae
+      (setf headers (acons "accept-encoding" ae
+                           (remove "accept-encoding" headers
+                                   :key #'car :test #'string-equal))))
+    (multiple-value-bind (content extra-headers) (prepare-request-body request)
       (when (streamp content)
         (error 'unsupported-operation
                :operation :stream-body
                :message "http-backend-java wave-1: stream bodies not yet supported; pass octets"))
-      (let* ((jclient (%ensure-http-client backend
-                                           :follow-redirects follow
-                                           :verify verify))
-             (jreq (%build-java-request url method headers content))
-             (handler (%jstatic "ofByteArray" "java.net.http.HttpResponse$BodyHandlers"))
-             (jresp (if (and (numberp timeout) (plusp timeout))
-                        ;; Timeout via HttpRequest.Builder.timeout — rebuild if needed.
-                        (%jcall "send" jclient jreq handler)
-                        (%jcall "send" jclient jreq handler))))
-        (declare (ignore timeout))
-        (%java-response->http-response
-         jresp request url cookie-jar
-         :decompress (http-request-decompress request)))))
+      (values (%ensure-http-client
+               backend
+               :follow-redirects (not (eql 0 (or (http-request-max-redirects request)
+                                                 (http-client-max-redirects client))))
+               :verify (http-client-verify client))
+              (%build-java-request url (http-request-method request)
+                                   (append headers extra-headers) content
+                                   (and timeout (timeout-total-seconds timeout)))
+              (%jstatic "ofByteArray" "java.net.http.HttpResponse$BodyHandlers")
+              (resolve-cookie-jar client request :url url)))))
+
+(defmethod send ((backend java-backend) client request &key)
+  #+abcl
+  (multiple-value-bind (jclient jreq handler cookie-jar)
+      (%prepare-java-send backend client request)
+    (call-with-retry
+     request client
+     (lambda ()
+       (%java-response->http-response
+        (handler-case (%jcall "send" jclient jreq handler)
+          (java:java-exception (e)
+            (error (%java-failure (java:java-exception-cause e)))))
+        request (http-request-url request) cookie-jar
+        :decompress (http-request-decompress request)))))
   #-abcl
   (error 'unsupported-operation :operation 'send
-         :message "http-backend-java requires ABCL"))
+                                :message "http-backend-java requires ABCL"))
 
 (defclass java-async-handle ()
   ((future :initarg :future :reader java-async-future)
@@ -166,51 +191,30 @@
 (defmethod send-async ((backend java-backend) client request
                        &key callback error-callback)
   #+abcl
-  (let* ((url (http-request-url request))
-         (method (http-request-method request))
-         (headers (%merge-headers (http-client-headers client)
-                                  (http-request-headers request)))
-         (cookie-jar (resolve-cookie-jar client request :url url))
-         (max-redirects (or (http-request-max-redirects request)
-                            (http-client-max-redirects client)))
-         (verify (http-client-verify client)))
-    (setf headers (inject-auth-range-headers
-                   headers
-                   :auth (effective-auth client request)
-                   :range (http-request-range request)))
-    (multiple-value-bind (content extra-headers content-length)
-        (prepare-request-body request)
-      (declare (ignore content-length))
-      (setf headers (append headers extra-headers))
-      (let* ((jclient (%ensure-http-client
-                       backend
-                       :follow-redirects (not (eql max-redirects 0))
-                       :verify verify))
-             (jreq (%build-java-request url method headers content))
-             (handler (%jstatic "ofByteArray" "java.net.http.HttpResponse$BodyHandlers"))
-             (fut (%jcall "sendAsync" jclient jreq handler))
-             (handle (make-instance 'java-async-handle :future fut)))
-        (%jcall "whenComplete" fut
-                (java:jinterface-implementation
-                 "java.util.function.BiConsumer"
-                 "accept"
-                 (lambda (jresp err)
-                   (cond
-                     ((java-async-canceled-p handle) nil)
-                     (err
-                      (when error-callback
-                        (funcall error-callback
-                                 (make-condition 'http-connection-error
-                                                 :message (princ-to-string err)))))
-                     (t
-                      (handler-case
-                          (let ((res (%java-response->http-response
-                                      jresp request url cookie-jar
-                                      :decompress (http-request-decompress request))))
-                            (when callback (funcall callback res)))
-                        (error (e)
-                          (when error-callback (funcall error-callback e)))))))))
-        handle)))
+  (multiple-value-bind (jclient jreq handler cookie-jar)
+      (%prepare-java-send backend client request)
+    (let* ((fut (%jcall "sendAsync" jclient jreq handler))
+           (handle (make-instance 'java-async-handle :future fut)))
+      (%jcall "whenComplete" fut
+              (java:jinterface-implementation
+               "java.util.function.BiConsumer"
+               "accept"
+               (lambda (jresp err)
+                 (cond
+                   ((java-async-canceled-p handle) nil)
+                   (err
+                    (when error-callback
+                      (funcall error-callback (%java-failure err))))
+                   (t
+                    (handler-case
+                        (let ((res (%java-response->http-response
+                                    jresp request (http-request-url request)
+                                    cookie-jar
+                                    :decompress (http-request-decompress request))))
+                          (when callback (funcall callback res)))
+                      (error (e)
+                        (when error-callback (funcall error-callback e)))))))))
+      handle))
   #-abcl
   (progn
     (declare (ignore client request callback error-callback))
