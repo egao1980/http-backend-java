@@ -96,3 +96,54 @@
                   (ext:server-socket-close server)))))
     (ok (eq 'http-connection-error
             (%get-status (format nil "http://127.0.0.1:~D/" port))))))
+
+#+abcl
+(defun %sent-values (name client-headers request-headers &rest options)
+  "The values of header NAME on the wire, in order."
+  (let* ((backend (make-java-backend))
+         (client (make-http-client backend :headers client-headers))
+         (heads (nth-value 1 (%call-with-server
+                              '(200)
+                              (lambda (url)
+                                (send backend client
+                                      (apply #'make-http-request :url url :headers request-headers
+                                             options))))))
+         (prefix (concatenate 'string name ":")))
+    (loop for line in (rest (first heads))
+          when (and (>= (length line) (length prefix))
+                    (string-equal prefix (subseq line 0 (length prefix))))
+            collect (string-trim " " (subseq line (length prefix))))))
+
+;;; #9. The cases of http-protocol's tests/fixtures/user-agent-python.sexp:
+;;; what requests 2.34.2 sends. HttpClient has no way to leave User-Agent out:
+;;; without one it writes its own, so a removed one is sent empty.
+#+abcl
+(deftest-parametrize user-agent-as-in-python-requests
+    ((client request sent)
+     :rows '((:absent :absent (:default))
+             ("mine/1" :absent ("mine/1"))
+             (:absent "req/2" ("req/2"))
+             ("mine/1" "req/2" ("req/2"))
+             (:absent nil (""))
+             (nil :absent (""))
+             ("mine/1" nil ("")))
+     :ids '("default" "client-sets" "request-sets" "request-overrides-client"
+            "request-removes" "client-removes" "request-removes-client"))
+  (flet ((headers (name value)
+           (unless (eq value :absent) (list (cons name value)))))
+    (ok (equal (substitute *default-user-agent* :default sent)
+               (%sent-values "User-Agent" (headers "User-Agent" client)
+                             (headers "user-agent" request))))))
+
+#+abcl
+(deftest request-headers-replace-client-headers
+  (ok (equal '("req/b") (%sent-values "Accept" '(("Accept" . "client/a")) '(("ACCEPT" . "req/b"))))
+      "the same name in any case")
+  (ok (equal '() (%sent-values "X-Token" '(("X-Token" . "t")) '(("x-token" . nil))))
+      "NIL removes")
+  (ok (equal '("1" "2") (%sent-values "X-A" '(("X-A" . "0")) '(("X-A" . 1) ("X-A" . 2))))
+      "repeated names of the request are kept")
+  (ok (= 1 (length (%sent-values "Content-Type" '()
+                                 '(("Content-Type" . "application/x-www-form-urlencoded"))
+                                 :method :post :form-data '(("a" . "1")))))
+      "one Content-Type, the caller's and the body's"))

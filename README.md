@@ -34,6 +34,7 @@ WebSocket: same `java-backend` is a `ws-backend` — `ws-protocol:connect` / `se
 
 ## Request options
 
+- Headers: a request header replaces the client header of the same name, NIL removes it (`http-protocol:merge-headers`). `HttpClient` cannot leave out `User-Agent`, so a removed one is sent empty.
 - `:timeout`: the total seconds, per attempt (default 30), until the response arrives (`HttpRequest.Builder.timeout`). Too late: `http-timeout-error`. Older JDKs stop counting at the response headers. `:connect` and `:read` alone have no effect.
 - `:retry`: `http-protocol:call-with-retry` around `send`. `send-async` makes one attempt.
 - `:accept-encoding`: as `http-protocol:accept-encoding-header-value` renders it.
