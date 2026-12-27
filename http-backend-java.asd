@@ -1,10 +1,10 @@
 (defsystem "http-backend-java"
-  :version "0.1.3"
+  :version "0.1.4"
   :description "Java HttpClient + WebSocket backends for http-protocol / ws-protocol (ABCL)"
   :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "http-protocol" "0.14.0")
-               "ws-protocol"
+               (:version "ws-protocol" "0.8.0")
                "quri"
                "babel"
                "alexandria"
@@ -25,7 +25,8 @@
   :serial t
   :components ((:file "package")
                (:file "backend-test")
-               (:file "send-options-test"))
+               (:file "send-options-test")
+               (:file "websocket-test"))
   :perform (test-op (o c)
              (unless (symbol-call :rove :run c)
                (error "tests failed for ~A" (component-name c)))))

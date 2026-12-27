@@ -21,6 +21,12 @@ Pair with [`event-backend-nio`](https://github.com/egao1980/event-backend-nio) f
 
 WebSocket: same `java-backend` is a `ws-backend` — `ws-protocol:connect` / `send-text` / `on-event`.
 
+- `send-text`, `send-binary` and `ping` wait until the frame is written. On a closed connection, or when the write fails, they signal `ws-protocol:ws-connection-closed` (0.1.4; `ws-error-cause` has the Java exception of a failed write). `continue` drops the message.
+- A message that java.net.http refuses, such as a ping over 125 octets, is a `ws-connection-error`; the connection stays open.
+- Messages arrive as the peer sends them. One that comes before the `:message` handler is registered waits for it, until the first send.
+- A text message arrives as one string, a binary one as octets, however the peer or java.net.http split it (before 0.1.4 each part was an event, and text came as the printed form of a Java buffer).
+- `:max-message-octets` of `make-ws-client` (default 16 MiB): a longer message closes the connection with 1008, since java.net.http lets no client send 1009, and `:error` gets a `ws-protocol-error`. `:close-timeout` has no effect: java.net.http has no such setting.
+
 ## Requirements
 
 - ABCL + JDK 11+ (21+ recommended)
