@@ -46,19 +46,6 @@
         client)))
 
 #+abcl
-(defun %header-alist (headers)
-  (loop for pair in headers
-        for name = (string-downcase (string (if (consp pair) (car pair) pair)))
-        for value = (if (consp pair) (cdr pair) nil)
-        when value
-          collect (cons name (if (stringp value) value (princ-to-string value)))))
-
-#+abcl
-(defun %merge-headers (client-headers request-headers)
-  (append (%header-alist client-headers)
-          (%header-alist request-headers)))
-
-#+abcl
 (defun %build-java-request (url method headers body seconds)
   "SECONDS bounds the wait for the response (HttpRequest.Builder.timeout)."
   (let* ((uri (java:jnew "java.net.URI" url))
@@ -122,6 +109,15 @@
                      :http-version version
                      :request request))))
 
+(defun %merge-headers (client-headers request-headers)
+  "MERGE-HEADERS: request replaces client by name, NIL removes. HttpClient
+writes its own User-Agent when none is set and has no way to leave it out, so a
+removed one becomes the empty string."
+  (loop for (name . value) in (merge-headers client-headers request-headers
+                                             :keep-removed t)
+        when (or value (string= name "user-agent"))
+          collect (cons name (or value ""))))
+
 #+abcl
 (defun %java-failure (throwable)
   "The HTTP-ERROR for a THROWABLE of HttpClient."
@@ -162,7 +158,7 @@
                                                  (http-client-max-redirects client))))
                :verify (http-client-verify client))
               (%build-java-request url (http-request-method request)
-                                   (append headers extra-headers) content
+                                   (merge-headers headers extra-headers) content
                                    (and timeout (timeout-total-seconds timeout)))
               (%jstatic "ofByteArray" "java.net.http.HttpResponse$BodyHandlers")
               (resolve-cookie-jar client request :url url)))))
