@@ -8,8 +8,13 @@
                 #:ws-client-protocols
                 #:ws-client-auth
                 #:ws-client-verify
+                #:ws-client-max-message-octets
                 #:ws-connection
-                #:%connection-ready-state
+                #:ws-connection-closed
+                #:ws-connection-error
+                #:ws-protocol-error
+                #:ready-state
+                #:ensure-connection-open
                 #:backend-ws-transports
                 #:connect
                 #:on-event
